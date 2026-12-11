@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +50,7 @@ import androidx.core.content.ContextCompat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -150,8 +153,47 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 }
 
+// ---------- Game data ----------
+
 data class Animal(val emoji: String, val name: String, val arabic: String)
-data class Round(val animal: Animal, val hider: String)
+
+/** One hiding place: an animal sits behind a hider at a given depth. */
+data class Slot(
+    val animal: Animal,
+    val hider: String,
+    val x: Float,       // horizontal position on the scene (dp from center)
+    val offset: Float,  // how far the animal sits to the side of the hider (dp)
+    val depth: Float    // 0.5 = far, 1.0 = very near
+)
+
+data class RoundData(val slots: List<Slot>, val target: Int)
+
+private val ANIMALS = listOf(
+    Animal("🐱", "Cat", "القط"),
+    Animal("🐶", "Dog", "الكلب"),
+    Animal("🐮", "Cow", "البقرة"),
+    Animal("🐔", "Chicken", "الدجاجة"),
+    Animal("🐷", "Pig", "الخنزير"),
+    Animal("🐴", "Horse", "الحصان"),
+    Animal("🐑", "Sheep", "الخروف"),
+    Animal("🦆", "Duck", "البطة"),
+    Animal("🐰", "Rabbit", "الأرنب"),
+    Animal("🐸", "Frog", "الضفدع")
+)
+
+private val HIDERS = listOf("🌳", "🏠", "🌲", "🌴", "⛺")
+
+private fun makeRound(rnd: Random): RoundData {
+    val animals = ANIMALS.shuffled(rnd).take(3)
+    val hiders = HIDERS.shuffled(rnd).take(3)
+    val depths = listOf(0.55f, 0.75f, 0.95f).shuffled(rnd)
+    val xs = listOf(-105f, 0f, 105f)
+    val offsets = listOf(-35f, -20f, 0f, 20f, 35f)
+    val slots = (0..2).map { i ->
+        Slot(animals[i], hiders[i], xs[i], offsets.random(rnd), depths[i])
+    }
+    return RoundData(slots, rnd.nextInt(3))
+}
 
 private val Sky = Color(0xFFCDEBFA)
 private val Hill = Color(0xFF9ED58B)
@@ -159,8 +201,12 @@ private val Page = Color(0xFFE6F4E2)
 private val Leaf = Color(0xFF2F6B2F)
 private val Soil = Color(0xFF5A3A2A)
 
-private const val PEEK_DP = 120f
+private const val TOTAL_ROUNDS = 5
+private const val ANIMAL_DEPTH = 0.2f
+private const val REVEAL_DP = 85f
 private const val CENTER_DP = 60f
+
+// ---------- Screen ----------
 
 @Composable
 fun GameScreen(
@@ -172,40 +218,56 @@ fun GameScreen(
     onToggleTracking: () -> Unit,
     onRecenter: () -> Unit
 ) {
-    val rounds = remember {
-        listOf(
-            Round(Animal("🐱", "Cat", "القط"), "🌳"),
-            Round(Animal("🐶", "Dog", "الكلب"), "🏠"),
-            Round(Animal("🐮", "Cow", "البقرة"), "🌲")
-        )
-    }
     var roundIndex by remember { mutableStateOf(0) }
-    var found by remember(roundIndex) { mutableStateOf(false) }
-    var armed by remember(roundIndex) { mutableStateOf(false) }
-    var amp by remember { mutableStateOf(800f) }
-    val round = rounds[roundIndex]
+    var gameId by remember { mutableStateOf(0) }
+    var armed by remember(roundIndex, gameId) { mutableStateOf(false) }
+    var amp by remember { mutableStateOf(430f) }
+
+    val finished = roundIndex >= TOTAL_ROUNDS
+    val data = remember(roundIndex, gameId) { makeRound(Random(System.nanoTime())) }
+    val revealed = remember(roundIndex, gameId) { mutableStateListOf(false, false, false) }
+    val target = data.slots[data.target].animal
+    val found = revealed[data.target]
 
     val rawX = if (pose != null && neutral != null) pose.x - neutral.first else 0f
     val rawY = if (pose != null && neutral != null) pose.y - neutral.second else 0f
-    val hx = rawX.coerceIn(-0.35f, 0.35f)
+    val hx = rawX.coerceIn(-0.5f, 0.5f)
     val hy = rawY.coerceIn(-0.35f, 0.35f)
 
     val nearCenter = abs(hx) * amp < CENTER_DP
-    val peeking = trackingOn && armed && !found && abs(hx) * amp >= PEEK_DP
+    val peekMask: List<Int> =
+        if (trackingOn && armed && !finished) {
+            data.slots.indices.filter { i ->
+                val diff = data.slots[i].offset + hx * amp * (data.slots[i].depth + ANIMAL_DEPTH)
+                abs(diff) >= REVEAL_DP && !revealed[i]
+            }
+        } else {
+            emptyList()
+        }
 
-    LaunchedEffect(nearCenter, roundIndex) {
+    fun reveal(i: Int) {
+        revealed[i] = true
+        val name = data.slots[i].animal.name
+        onSay(if (i == data.target) "$name. Well done!" else name)
+    }
+
+    LaunchedEffect(nearCenter, roundIndex, gameId) {
         if (nearCenter) armed = true
     }
-    LaunchedEffect(peeking, roundIndex) {
-        if (peeking) {
-            delay(350)
-            found = true
-            onSay(round.animal.name)
+    LaunchedEffect(peekMask, roundIndex, gameId) {
+        if (peekMask.isNotEmpty()) {
+            delay(300)
+            val first = if (data.target in peekMask) data.target else peekMask.first()
+            peekMask.forEach { revealed[it] = true }
+            val name = data.slots[first].animal.name
+            onSay(if (first == data.target) "$name. Well done!" else name)
         }
     }
-    LaunchedEffect(roundIndex) {
-        delay(700)
-        onSay("Find the ${round.animal.name}")
+    LaunchedEffect(roundIndex, gameId) {
+        if (!finished) {
+            delay(700)
+            onSay("Find the ${target.name}")
+        }
     }
 
     Column(
@@ -216,52 +278,62 @@ fun GameScreen(
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Find the ${round.animal.name}!",
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            color = Leaf
-        )
-        Text(
-            text = "ابحث عن ${round.animal.arabic}",
-            fontSize = 16.sp,
-            color = Soil
-        )
-        Spacer(Modifier.height(16.dp))
-
-        DepthScene(
-            round = round,
-            hx = hx,
-            hy = hy,
-            amp = amp,
-            found = found,
-            onTap = {
-                found = true
-                onSay(round.animal.name)
-            }
-        )
-
         Spacer(Modifier.height(12.dp))
-        if (found) {
+
+        if (finished) {
+            Text("🎉 Great job!", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Leaf)
+            Text("أحسنت! أنهيت كل الجولات", fontSize = 16.sp, color = Soil)
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = {
+                roundIndex = 0
+                gameId += 1
+            }) { Text("العب من جديد") }
+        } else {
             Text(
-                text = "${round.animal.name}  •  ${round.animal.arabic}",
-                fontSize = 22.sp,
+                text = "Find the ${target.name}!",
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
                 color = Leaf
             )
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = { roundIndex = (roundIndex + 1) % rounds.size }) {
-                Text(if (roundIndex == rounds.size - 1) "العب من جديد" else "التالي")
-            }
-        } else {
             Text(
-                text = if (trackingOn) "حرّك رأسك يمينًا أو يسارًا لتنظر خلف الشيء"
-                else "اضغط على المشهد، أو شغّل تتبع الرأس",
-                fontSize = 15.sp,
-                color = Soil,
-                textAlign = TextAlign.Center
+                text = "ابحث عن ${target.arabic}   •   ${roundIndex + 1} / $TOTAL_ROUNDS",
+                fontSize = 16.sp,
+                color = Soil
             )
+            Spacer(Modifier.height(12.dp))
+
+            DepthScene(
+                data = data,
+                revealed = revealed,
+                hx = hx,
+                hy = hy,
+                amp = amp,
+                onTapSlot = { i ->
+                    if (!revealed[i]) reveal(i) else onSay(data.slots[i].animal.name)
+                }
+            )
+
+            Spacer(Modifier.height(12.dp))
+            if (found) {
+                Text(
+                    text = "${target.name}  •  ${target.arabic}  ✅",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Leaf
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { roundIndex += 1 }) {
+                    Text(if (roundIndex == TOTAL_ROUNDS - 1) "إنهاء" else "التالي")
+                }
+            } else {
+                Text(
+                    text = if (trackingOn) "حرّك رأسك لتنظر خلف الأشياء… كل واحد يخفي حيوانًا"
+                    else "اضغط على الأشجار والبيوت، أو شغّل تتبع الرأس",
+                    fontSize = 15.sp,
+                    color = Soil,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -276,15 +348,11 @@ fun GameScreen(
 
         if (trackingOn) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = "الحساسية: ${amp.roundToInt()}",
-                fontSize = 14.sp,
-                color = Soil
-            )
+            Text("الحساسية: ${amp.roundToInt()}", fontSize = 14.sp, color = Soil)
             Slider(
                 value = amp,
                 onValueChange = { amp = it },
-                valueRange = 400f..1600f
+                valueRange = 200f..1200f
             )
         }
 
@@ -305,67 +373,139 @@ fun GameScreen(
     }
 }
 
+// ---------- Scene (layers by depth) ----------
+
 @Composable
 fun DepthScene(
-    round: Round,
+    data: RoundData,
+    revealed: List<Boolean>,
     hx: Float,
     hy: Float,
     amp: Float,
-    found: Boolean,
-    onTap: () -> Unit
+    onTapSlot: (Int) -> Unit
 ) {
-    val hiderX by animateFloatAsState(-hx * amp * 0.7f, tween(60), label = "hiderX")
-    val hiderY by animateFloatAsState(-hy * amp * 0.25f, tween(60), label = "hiderY")
-    val animalX by animateFloatAsState(hx * amp * 0.3f, tween(60), label = "animalX")
-    val farX by animateFloatAsState(hx * amp * 0.8f, tween(60), label = "farX")
-    val slide by animateFloatAsState(if (found) 160f else 0f, tween(400), label = "slide")
-    val pop by animateFloatAsState(if (found) 1.35f else 1f, label = "pop")
-    val slideDir = remember(found) { if (hx >= 0f) -1f else 1f }
+    val sunX by animateFloatAsState(hx * amp * 0.9f, tween(60), label = "sun")
+    val cloudX by animateFloatAsState(hx * amp * 0.8f, tween(60), label = "cloud")
+    val mountX by animateFloatAsState(hx * amp * 0.65f, tween(60), label = "mount")
+    val hillX by animateFloatAsState(hx * amp * 0.45f, tween(60), label = "hill")
+    val nearX by animateFloatAsState(-hx * amp * 1.3f, tween(60), label = "near")
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(300.dp)
+            .height(340.dp)
             .clip(RoundedCornerShape(28.dp))
             .background(Sky)
-            .clickable(enabled = !found, onClick = onTap)
     ) {
-        // Far layer: sun and hill
+        // Far layers
         Text(
             text = "☀️",
-            fontSize = 48.sp,
+            fontSize = 44.sp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 16.dp, end = 24.dp)
-                .offset(x = farX.dp)
+                .padding(top = 14.dp, end = 24.dp)
+                .offset(x = sunX.dp)
+        )
+        Text(
+            text = "☁️",
+            fontSize = 50.sp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 30.dp, start = 30.dp)
+                .offset(x = cloudX.dp)
+        )
+        Text(
+            text = "☁️",
+            fontSize = 36.sp,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .offset(x = (cloudX * 1.1f).dp)
+        )
+        Text(
+            text = "⛰️",
+            fontSize = 120.sp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 90.dp)
+                .offset(x = mountX.dp)
         )
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .requiredWidth(1000.dp)
+                .requiredWidth(1200.dp)
                 .height(150.dp)
-                .offset(x = farX.dp)
-                .clip(RoundedCornerShape(topStart = 500.dp, topEnd = 500.dp))
+                .offset(x = hillX.dp)
+                .clip(RoundedCornerShape(topStart = 600.dp, topEnd = 600.dp))
                 .background(Hill)
         )
 
-        // Middle layer: the hidden animal
-        Text(
-            text = round.animal.emoji,
-            fontSize = 72.sp,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .offset(x = animalX.dp, y = 40.dp)
-                .scale(pop)
-        )
+        // Middle layer: the hidden animals
+        data.slots.forEachIndexed { i, slot ->
+            AnimalLayer(slot, revealed[i], hx, amp) { onTapSlot(i) }
+        }
 
-        // Near layer: the thing it hides behind
+        // Near layer: the things they hide behind
+        data.slots.forEachIndexed { i, slot ->
+            HiderLayer(slot, revealed[i], hx, hy, amp) { onTapSlot(i) }
+        }
+
+        // Foreground flowers
         Text(
-            text = round.hider,
-            fontSize = 170.sp,
+            text = "🌼   🌸   🌼   🌸   🌼   🌸   🌼   🌸",
+            fontSize = 40.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier
-                .align(Alignment.Center)
-                .offset(x = (hiderX + slideDir * slide).dp, y = (hiderY + 10f).dp)
+                .align(Alignment.BottomCenter)
+                .requiredWidth(900.dp)
+                .offset(x = nearX.dp, y = 8.dp)
         )
     }
+}
+
+@Composable
+private fun BoxScope.AnimalLayer(
+    slot: Slot,
+    isRevealed: Boolean,
+    hx: Float,
+    amp: Float,
+    onTap: () -> Unit
+) {
+    val ax by animateFloatAsState(hx * amp * ANIMAL_DEPTH, tween(60), label = "ax")
+    val pop by animateFloatAsState(if (isRevealed) 1.3f else 1f, label = "pop")
+    Text(
+        text = slot.animal.emoji,
+        fontSize = 56.sp,
+        modifier = Modifier
+            .align(Alignment.Center)
+            .offset(x = (slot.x + slot.offset + ax).dp, y = 62.dp)
+            .scale(pop)
+            .clickable(onClick = onTap)
+    )
+}
+
+@Composable
+private fun BoxScope.HiderLayer(
+    slot: Slot,
+    isRevealed: Boolean,
+    hx: Float,
+    hy: Float,
+    amp: Float,
+    onTap: () -> Unit
+) {
+    val hiderX by animateFloatAsState(-hx * amp * slot.depth, tween(60), label = "hiderX")
+    val hiderY by animateFloatAsState(-hy * amp * 0.2f, tween(60), label = "hiderY")
+    val diff = slot.offset + hx * amp * (slot.depth + ANIMAL_DEPTH)
+    val dir = remember(isRevealed) { if (diff >= 0f) -1f else 1f }
+    val slide by animateFloatAsState(if (isRevealed) 110f else 0f, tween(350), label = "slide")
+    Text(
+        text = slot.hider,
+        fontSize = 110.sp,
+        modifier = Modifier
+            .align(Alignment.Center)
+            .offset(x = (slot.x + hiderX + dir * slide).dp, y = (30f + hiderY).dp)
+            .clickable(onClick = onTap)
+    )
 }
