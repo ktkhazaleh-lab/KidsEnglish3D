@@ -12,12 +12,16 @@ android {
         applicationId = "com.khaled.kidsenglish"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     buildFeatures {
         compose = true
+    }
+
+    androidResources {
+        noCompress.add("task")
     }
 
     compileOptions {
@@ -36,4 +40,10 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+
+    implementation("androidx.camera:camera-core:1.3.4")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
 }
