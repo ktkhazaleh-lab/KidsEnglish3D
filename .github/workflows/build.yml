@@ -19,6 +19,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Download face model
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL -o app/src/main/assets/face_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
